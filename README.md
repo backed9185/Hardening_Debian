@@ -1,2 +1,7 @@
 # Hardening_Debian
-Hardening Script for Debian 13 regarding the french ANSSI recomandation ANSSI-BP-028
+
+
+This script applies a selection of security measures based on the ANSSI BP-028 recommendations for GNU/Linux systems.  
+It is intended to improve baseline security on Debian environments by hardening kernel parameters, disabling unnecessary services, enforcing stricter permissions, and enabling auditing.  
+Always review and test before using in production.
+
