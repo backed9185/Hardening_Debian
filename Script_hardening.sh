@@ -30,6 +30,27 @@ GREEN="\e[32m"
 YELLOW="\e[33m"
 RESET="\e[0m"
 
+ask_and_apply() {
+    local question="$1"
+    local action="$2"
+
+    echo ""
+    echo "$question"
+    read -rp "[y/n]: " choice
+    case "$choice" in
+        y|Y)
+            echo ">> Application..."
+            eval "$action"
+            ;;
+        n|N)
+            echo ">> Ignoré"
+            ;;
+        *)
+            echo ">> Réponse invalide, ignoré"
+            ;;
+    esac
+}
+
 # ---------------------------------------------------------------------------
 # [R1] Check: processor supports 64-bit
 # ---------------------------------------------------------------------------
@@ -42,6 +63,7 @@ if [[ "$ARCH" == "x86_64" || "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
 else
   echo -e "  ${YELLOW}[WARN]${RESET} Architecture $ARCH : does NOT appear to support 64-bit (non-compliant with R1/R2)."
 fi
+
 
 # ---------------------------------------------------------------------------
 # [R2] Check: OS installed in 64-bit mode, if hardware supports it
@@ -114,6 +136,7 @@ else
   echo "      => Then run: update-grub"
 fi
 
+ask_and_apply "R5 : Protéger GRUB par mot de passe ?" "grub-mkpasswd-pbkdf2"
 
 # ---------------------------------------------------------------------------
 # [R6] Check: Protect kernel command line and initramfs parameters
@@ -181,6 +204,8 @@ else
   echo "      => Ensure hardware supports VT-d (Intel) or AMD-Vi and option is enabled in BIOS/UEFI."
 fi
 
+ask_and_apply "R7 : Activer IOMMU ?" "sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX=\"intel_iommu=on amd_iommu=on\"/' /etc/default/grub && update-grub"
+
 # ---------------------------------------------------------------------------
 # [R8] Check: Kernel memory configuration options
 # ---------------------------------------------------------------------------
@@ -211,6 +236,8 @@ for opt in "${EXPECTED_OPTS[@]}"; do
     echo "      => Add '$opt' to GRUB_CMDLINE_LINUX in /etc/default/grub"
   fi
 done
+
+ask_and_apply "R8 : Ajouter paramètres mémoire kernel ?" "sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX=\"l1tf=full,force pti=on slab_nomerge=yes spectre_v2=on page_poison=on slub_debug=FZP\"/' /etc/default/grub && update-grub"
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +270,14 @@ check_sysctl_param "kernel.sysrq" "0"
 check_sysctl_param "kernel.unprivileged_bpf_disabled" "1"
 check_sysctl_param "kernel.panic_on_oops" "1"
 
+ask_and_apply "R9 : Appliquer sysctl noyau ?" "echo 'kernel.kptr_restrict=2
+kernel.pid_max=65536
+kernel.perf_cpu_time_max_percent=1
+kernel.perf_event_max_sample_rate=1
+kernel.perf_event_paranoid=2
+kernel.sysrq=0
+kernel.unprivileged_bpf_disabled=1
+kernel.panic_on_oops=1' > /etc/sysctl.d/99-anssi-kernel.conf && sysctl -p"
 
 # ---------------------------------------------------------------------------
 # [R10] Check: Disable kernel module loading
@@ -274,6 +309,8 @@ echo "  [INFO] Currently loaded modules (lsmod | head -n 10):"
 lsmod | head -n 10
 echo "      => Review full list with: lsmod"
 
+ask_and_apply "R10 : Désactiver modules kernel (RISQUE) ?" "echo 'kernel.modules_disabled=1' > /etc/sysctl.d/99-anssi-modules.conf && sysctl -p"
+
 
 # ---------------------------------------------------------------------------
 # [R11] Check: Enable and configure Yama LSM
@@ -303,6 +340,8 @@ else
   echo -e "  ${YELLOW}[WARN]${RESET} kernel.yama.ptrace_scope not available."
   echo "      => Ensure kernel supports Yama (CONFIG_SECURITY_YAMA=y)"
 fi
+
+ask_and_apply "R11 : Activer Yama LSM ?" "echo 'security=yama' >> /etc/default/grub && update-grub && echo 'kernel.yama.ptrace_scope=1' > /etc/sysctl.d/99-anssi-yama.conf && sysctl -p"
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +387,22 @@ check_sysctl_param "net.ipv4.ip_local_port_range" "32768    65535"
 check_sysctl_param "net.ipv4.tcp_rfc1337" "1"
 check_sysctl_param "net.ipv4.tcp_syncookies" "1"
 
+ask_and_apply "R12 : Appliquer sysctl IPv4 ?" "echo 'net.core.bpf_jit_harden=2
+net.ipv4.conf.all.accept_redirects=0
+net.ipv4.conf.default.accept_redirects=0
+net.ipv4.conf.all.secure_redirects=0
+net.ipv4.conf.default.secure_redirects=0
+net.ipv4.conf.all.shared_media=0
+net.ipv4.conf.default.shared_media=0
+net.ipv4.conf.all.arp_filter=1
+net.ipv4.conf.all.arp_ignore=2
+net.ipv4.conf.all.drop_gratuitous_arp=1
+net.ipv4.conf.all.rp_filter=1
+net.ipv4.conf.default.rp_filter=1
+net.ipv4.conf.default.send_redirects=0
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.ip_local_port_range=\"32768 65535\"
+net.ipv4.tcp_rfc1337=1' > /etc/sysctl.d/99-anssi-ipv4.conf && sysctl -p"
 
 # ---------------------------------------------------------------------------
 # [R13] Check: Disable IPv6 plan if unused
@@ -380,6 +435,8 @@ else
   echo "      => Then run: update-grub && reboot"
 fi
 
+ask_and_apply "R13 : Désactiver IPv6 ?" "echo 'net.ipv6.conf.all.disable_ipv6=1
+net.ipv6.conf.default.disable_ipv6=1' > /etc/sysctl.d/99-anssi-ipv6.conf && sysctl -p && sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX=\"ipv6.disable=1\"/' /etc/default/grub && update-grub"
 
 # ---------------------------------------------------------------------------
 # [R14] Check: File system configuration options
@@ -405,6 +462,8 @@ check_sysctl_param "fs.protected_fifos" "2"
 check_sysctl_param "fs.protected_regular" "2"
 check_sysctl_param "fs.protected_symlinks" "1"
 check_sysctl_param "fs.protected_hardlinks" "1"
+
+ask_and_apply "R14 : Protection fs sysctl ?" "echo 'fs.protected_fifos=2' > /etc/sysctl.d/99-anssi-fs.conf && sysctl -p"
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +520,9 @@ if [ -f "$KERNEL_CONFIG" ]; then
 else
   echo -e "  ${YELLOW}[WARN]${RESET} Kernel configuration file not found (/boot/config-$(uname -r))"
 fi
+
+ask_and_apply "R15 → R25 : Vérifier options de compilation kernel (lecture seule)" "zcat /proc/config.gz | grep CONFIG_"
+
 
 # ---------------------------------------------------------------------------
 # [R16] Check: Kernel compilation options for data structure hardening
@@ -1031,6 +1093,8 @@ if mount | grep -q "on /var/tmp "; then
   check_mount_option "/var/tmp" "noexec"
 fi
 
+ask_and_apply "R28 : Monter /tmp, /home, /var avec noexec,nodev,nosuid ?" "echo 'Modifier /etc/fstab manuellement recommandé'"
+
 
 # ---------------------------------------------------------------------------
 # [R29] Check: Restrict access to /boot
@@ -1049,6 +1113,9 @@ if grep -q " /boot " /etc/fstab; then
 else
   echo -e "  ${YELLOW}[WARN]${RESET} /boot not listed in /etc/fstab (check manually)"
 fi
+
+ask_and_apply "R29 : Restreindre /boot ?" "chmod 700 /boot"
+
 
 # Vérifier les permissions du dossier /boot
 if [ -d /boot ]; then
@@ -1096,6 +1163,9 @@ echo "Recommendation:"
 echo "  - Lock unused accounts with: usermod -L <username> or passwd -l <username>"
 echo "  - Remove accounts not required with: userdel -r <username>"
 
+ask_and_apply "R30 : Vérifier comptes utilisateurs ?" "awk -F: '{print \$1,\$3,\$6,\$7}' /etc/passwd"
+
+
 # ---------------------------------------------------------------------------
 # [R31] Check: Enforce strong and unique passwords
 # ---------------------------------------------------------------------------
@@ -1134,6 +1204,8 @@ else
   echo -e "  ${YELLOW}[WARN]${RESET} No PASS_MAX_DAYS policy found in /etc/login.defs"
 fi
 
+ask_and_apply "R31 : Installer pam_pwquality ?" "apt install -y libpam-pwquality"
+
 
 # ---------------------------------------------------------------------------
 # [R32] Check: Expire local user sessions on inactivity
@@ -1167,6 +1239,8 @@ fi
 # Rappel pour environnements graphiques
 echo
 echo "For graphical sessions: configure screensaver/lock in GNOME, KDE, XFCE, etc."
+
+ask_and_apply "R32 : Timeout session root (TMOUT=120) ?" "echo 'TMOUT=120' >> /etc/profile"
 
 
 # ---------------------------------------------------------------------------
@@ -1218,6 +1292,8 @@ else
   echo "      => Then run: augenrules --load"
 fi
 
+ask_and_apply "R33 : Installer sudo et auditer ?" "apt install -y sudo && echo 'Defaults log_output' >> /etc/sudoers"
+
 
 # ---------------------------------------------------------------------------
 # [R34] Check: Disable service accounts
@@ -1250,6 +1326,8 @@ echo
 echo "Recommendation:"
 echo "  - Lock service accounts with: usermod -L -e 1 <user>"
 echo "  - Disable login shell with:   usermod -s /usr/sbin/nologin <user>"
+
+ask_and_apply "R34 : Verrouiller comptes inutiles ?" "usermod -L daemon"
 
 
 # ---------------------------------------------------------------------------
@@ -1284,6 +1362,8 @@ echo "Recommendation:"
 echo "  - Ensure each service (nginx, mysql, php, etc.) has a dedicated account."
 echo "  - Avoid running services as 'nobody' or shared accounts."
 
+ask_and_apply "R35 : Vérifier comptes services dédiés (lecture seule)" "systemctl status"
+
 
 # ---------------------------------------------------------------------------
 # [R36] Check: Default UMASK values
@@ -1313,6 +1393,8 @@ echo "Recommendation:"
 echo "  - Set UMASK 0077 in /etc/profile for user shells"
 echo "  - For systemd services, use 'UMask=0027' in service unit files or overrides"
 
+ask_and_apply "R36 : Forcer umask ?" "echo 'umask 0077' >> /etc/profile"
+
 
 # ---------------------------------------------------------------------------
 # [R37] Check: Use Mandatory Access Control (MAC)
@@ -1334,6 +1416,8 @@ else
   echo -e "  ${YELLOW}[WARN]${RESET} No MAC (SELinux/AppArmor) enabled"
   echo "      => Recommended: enable AppArmor (Debian/Ubuntu) or SELinux (Fedora/RHEL)"
 fi
+
+
 
 # Vérifier que sudo est installé
 if command -v sudo >/dev/null 2>&1; then
@@ -1359,6 +1443,8 @@ echo "Recommendation:"
 echo "  - Enable AppArmor or SELinux and set to enforcing mode"
 echo "  - Restrict sudo execution to group 'sudo'"
 echo "  - Audit sudoers configuration to grant least privilege only"
+
+ask_and_apply "R37 : Activer AppArmor/SELinux ?" "aa-status || sestatus"
 
 
 # ---------------------------------------------------------------------------
@@ -1407,6 +1493,9 @@ echo "  - Use 'sudogrp' as the only group allowed to run sudo"
 echo "  - Set /usr/bin/sudo to root:sudogrp with mode 4750"
 echo "  - Maintain sudoers rules using visudo"
 
+ask_and_apply "R38 : Créer groupe sudo dédié ?" "groupadd sudogrp && echo '%sudogrp ALL=(ALL:ALL) ALL' >> /etc/sudoers"
+
+
 # ---------------------------------------------------------------------------
 # [R39] Check: Secure sudoers configuration directives
 # ---------------------------------------------------------------------------
@@ -1447,6 +1536,9 @@ echo "  - Edit /etc/sudoers with visudo"
 echo "  - Add the following lines by default:"
 echo "      Defaults noexec,requiretty,use_pty,umask=0077"
 echo "      Defaults ignore_dot,env_reset"
+
+ask_and_apply "R39 : Appliquer directives sudoers par défaut ?" "echo 'Defaults noexec,requiretty,use_pty,umask=0077' >> /etc/sudoers"
+
 
 # ---------------------------------------------------------------------------
 # [R40] Check: Use non-privileged runas users for sudo rules
@@ -1537,6 +1629,8 @@ echo "  - Always edit /etc/sudoers with visudo to avoid syntax errors."
 echo "Example (least privilege):"
 echo "  # Allow backup user to run the backup script as 'backup' user"
 echo "  backup_admin ALL=(backup) /usr/local/sbin/backup-run.sh"
+
+ask_and_apply "R40 : Restreindre sudo à commandes précises (à éditer manuellement)" "visudo"
 
 
 # ---------------------------------------------------------------------------
@@ -1642,6 +1736,8 @@ echo "If you want, I can also:"
 echo "  - generate a sanitized list of 'dangerous' rules to review,"
 echo "  - or produce example whitelist replacements for each flagged rule (interactive mode)."
 
+ask_and_apply "R41 : Vérifier sudoers (éviter ALL) ?" "visudo -c"
+
 
 # ---------------------------------------------------------------------------
 # [R42] Check: Ban negations in sudo command specifications
@@ -1681,6 +1777,8 @@ echo "  - Remove all '!' negations from sudoers rules."
 echo "  - Replace them with explicit allowlists of permitted commands."
 echo "  - Example bad:  user ALL=(ALL) ALL,!/bin/sh"
 echo "    Example good: user ALL=(ALL) /usr/bin/apt-get, /usr/bin/systemctl restart nginx"
+
+ask_and_apply "R42 : Vérifier absence de '!' dans sudoers ?" "grep -R '!' /etc/sudoers* || true"
 
 
 # ---------------------------------------------------------------------------
@@ -1800,6 +1898,8 @@ echo "  - Avoid granting editors or interactive shells. Use sudoedit for file ed
 echo "        user HOST = (root) sudoedit /path/to/file"
 echo "  - Test sudoers syntax with: visudo -c"
 
+ask_and_apply "R43 : Restreindre wildcards sudo ?" "echo 'Modifier sudoers manuellement recommandé'"
+
 
 # ---------------------------------------------------------------------------
 # [R44] Check: Secure file editing must use sudoedit, not editors directly
@@ -1840,6 +1940,8 @@ echo "  - Use sudoedit instead, which edits a temporary copy of the file as the 
 echo "    and then replaces the target file with root privileges."
 echo "  - Example good rule:"
 echo "        user ALL=(root) sudoedit /etc/ssh/sshd_config"
+
+ask_and_apply "R44 : Utiliser sudoedit ?" "echo 'Modifier sudoers manuellement recommandé'"
 
 
 # ---------------------------------------------------------------------------
@@ -1890,6 +1992,8 @@ echo "        aa-status"
 echo "        aa-enforce /etc/apparmor.d/*"
 echo "  - Review profiles in /etc/apparmor.d/ and adjust as needed."
 
+ask_and_apply "R45 : Passer AppArmor en enforce ?" "aa-enforce /etc/apparmor.d/*"
+
 
 # ---------------------------------------------------------------------------
 # [R46] Check: SELinux should be enforcing with targeted policy
@@ -1939,6 +2043,8 @@ echo "  - Reload policy if needed:"
 echo "        semodule -R"
 echo "  - Reboot to fully apply changes."
 
+ask_and_apply "R46 : Activer SELinux (si dispo) ?" "apt install -y selinux-utils && echo 'SELINUX=enforcing' > /etc/selinux/config"
+
 
 # ---------------------------------------------------------------------------
 # [R47] Check: Confine non-privileged interactive users with SELinux user mapping
@@ -1974,6 +2080,8 @@ echo "  - Example: confine user 'alice' to SELinux user 'user_u':"
 echo "        usermod -Z user_u alice"
 echo "  - Review mappings with:"
 echo "        semanage login -l"
+
+ask_and_apply "R47 : Mapper utilisateurs SELinux confinés ?" "echo 'Ex: usermod -Z user_u alice'"
 
 
 # ---------------------------------------------------------------------------
@@ -2022,6 +2130,8 @@ echo "  - List all available booleans with:"
 echo "        getsebool -a"
 echo "        semanage boolean -l"
 
+ask_and_apply "R48 : Configurer SELinux booleans ?" "echo 'Ex: setsebool -P allow_execmem off'"
+
 
 # ---------------------------------------------------------------------------
 # [R49] Check: Remove SELinux policy debugging tools (production systems)
@@ -2058,6 +2168,8 @@ echo "  - On production systems, SELinux debugging tools must be removed."
 echo "  - Disable and purge setroubleshootd and related packages:"
 echo "        systemctl disable --now setroubleshootd"
 echo "        apt purge setroubleshoot setroubleshoot-server setroubleshoot-plugins"
+
+ask_and_apply "R49 : Supprimer outils debug SELinux ?" "apt purge -y setroubleshoot*"
 
 
 # ---------------------------------------------------------------------------
@@ -2126,6 +2238,8 @@ echo "  - SSH private keys must be owned by their user with 600 permissions."
 echo "  - .ssh directories must be 700."
 echo "  - Only the owning service/user or root should have access."
 
+ask_and_apply "R50 : Vérifier permissions fichiers sensibles ?" "ls -l /etc/shadow /etc/gshadow"
+
 
 # ---------------------------------------------------------------------------
 # [R51] Check: Replace default secrets and fix access rights immediately after installation
@@ -2174,6 +2288,8 @@ echo "  - Regenerate SSH host keys after installation with:"
 echo "        dpkg-reconfigure openssh-server"
 echo "  - Protect private key directories (e.g. /etc/ssl/private) with root-only access (700)."
 echo "  - Check /etc/shadow and /etc/gshadow to ensure no empty or weak passwords."
+
+ask_and_apply "R51 : Régénérer clés SSH ?" "dpkg-reconfigure openssh-server"
 
 
 # ---------------------------------------------------------------------------
@@ -2237,6 +2353,8 @@ echo "        ss -xp"
 echo "        ipcs -a"
 echo "        ls -l /dev/shm"
 
+ask_and_apply "R52 : Restreindre accès sockets/pipes ?" "chmod 770 /run/systemd/notify"
+
 
 # ---------------------------------------------------------------------------
 # [R53] Check: Avoid files or directories without user/group ownership
@@ -2271,6 +2389,8 @@ else
     echo -e "  ${GREEN}[OK]${RESET} All world-writable directories have sticky bit set"
 fi
 
+ask_and_apply "R53 : Vérifier fichiers sans owner ?" "find / -nouser -o -nogroup 2>/dev/null"
+
 
 # ---------------------------------------------------------------------------
 # [R54] Check: Sticky bit on world-writable directories
@@ -2303,6 +2423,8 @@ if [ -n "$not_root" ]; then
 else
     echo -e "  ${GREEN}[OK]${RESET} All world-writable directories are owned by root"
 fi
+
+ask_and_apply "R54 : Sticky bit sur répertoires publics ?" "chmod +t /tmp /var/tmp /dev/shm"
 
 
 # ---------------------------------------------------------------------------
@@ -2396,6 +2518,8 @@ echo "Commands for admins:"
 echo "  - Find all world-writable directories: find / -xdev -type d -perm -0002 -ls"
 echo "  - Apply sticky bit: chmod +t <dir>"
 echo "  - Create pam override for pam_mktemp: add 'session optional pam_mktemp.so umask=0077' to /etc/pam.d/common-session (use visudo-like care for PAM files)"
+
+ask_and_apply "R55 : PAM mktemp/namespace pour /tmp privés ?" "echo 'session optional pam_mktemp.so umask=0077' >> /etc/pam.d/common-session"
 
 
 # ---------------------------------------------------------------------------
@@ -2495,6 +2619,7 @@ echo "      - restrict access via filesystem ACLs or AppArmor/SELinux profiles r
 echo
 echo "  - To generate a persistent remediation plan, consider creating an inventory and approving the minimal set of setuid/setgid executables needed by your environment."
 
+ask_and_apply "R56 : Vérifier setuid/setgid ?" "find / -perm /6000 -ls 2>/dev/null | less"
 
 # ---------------------------------------------------------------------------
 # [R57] Check: Avoid executables with setuid/setgid owned by root
@@ -2563,6 +2688,8 @@ echo
 echo "  - Generate a list of all root-owned setuid/setgid files with:"
 echo "      find / -xdev -user root -type f -perm /6000 -ls"
 
+ask_and_apply "R57 : Réduire setuid root ?" "chmod u-s /usr/bin/su"
+
 
 # ---------------------------------------------------------------------------
 # [R58] Check: Only install strictly necessary packages
@@ -2623,6 +2750,8 @@ echo
 echo "  - Consider using 'deborphan' (Debian/Ubuntu) or 'dnf repoquery --unneeded' (RHEL/Fedora)"
 echo "    to find and remove orphaned packages."
 
+ask_and_apply "R58 : Vérifier packages installés ?" "dpkg -l | less"
+
 
 # ---------------------------------------------------------------------------
 # [R59] Check: Use only trusted package repositories
@@ -2666,6 +2795,8 @@ echo "  - Use only official distribution repositories or trusted internal mirror
 echo "  - Avoid third-party or personal repositories unless strictly controlled and signed."
 echo "  - Check repo GPG keys: apt-key list / rpm -qa gpg-pubkey*"
 echo "  - Disable or remove untrusted repos from /etc/apt/sources.list.d/ or /etc/yum.repos.d/"
+
+ask_and_apply "R59 : Vérifier dépôts non officiels ?" "cat /etc/apt/sources.list /etc/apt/sources.list.d/*"
 
 
 # ---------------------------------------------------------------------------
@@ -2717,6 +2848,8 @@ echo "  - Between two available packages, choose the hardened version if offered
 echo "  - Regularly check that security repos are active and prioritized:"
 echo "      apt-cache policy <pkg>"
 echo "      dnf updateinfo list security"
+
+ask_and_apply "R60 : Vérifier dépôts sécurité/updates ?" "apt-cache policy"
 
 
 # ---------------------------------------------------------------------------
@@ -2774,6 +2907,8 @@ echo "  - Use unattended-upgrades (Debian/Ubuntu) or dnf-automatic/yum-cron (RHE
 echo "  - Subscribe to CERT-FR security advisories (https://www.cert.ssi.gouv.fr/)."
 echo "  - Monitor vendor security mailing lists / RSS feeds for installed software."
 
+ask_and_apply "R61 : Mettre à jour ?" "apt update && apt upgrade -y"
+
 
 # ---------------------------------------------------------------------------
 # [R62] Check: Disable unnecessary services
@@ -2828,6 +2963,8 @@ echo "  - Disable unnecessary network-facing daemons: DHCP clients/servers, Avah
 echo "  - To disable: systemctl disable --now <service>"
 echo "  - To remove completely: apt-get purge <pkg>   or   dnf remove <pkg>"
 
+ask_and_apply "R62 : Désactiver services inutiles ?" "systemctl list-unit-files --type=service"
+
 
 # ---------------------------------------------------------------------------
 # [R63] Check: Disable non-essential service features & Linux capabilities
@@ -2869,6 +3006,8 @@ echo "      setcap -r <file>"
 echo "  - Minimize service privileges using systemd directives (CapabilityBoundingSet, NoNewPrivileges)."
 echo "  - Prefer running services as dedicated users with minimal rights."
 echo "  - Review /etc/systemd/system/*.service for excessive privileges or open network exposure."
+
+ask_and_apply "R63 : Vérifier fonctionnalités services (SMTP, NTP, DNS) ?" "echo ' Vérifier manuellement'"
 
 
 # ---------------------------------------------------------------------------
@@ -2922,6 +3061,8 @@ echo "      ProtectSystem=strict"
 echo "      ProtectHome=yes"
 echo "  - Use 'setcap -r <file>' to remove unnecessary capabilities."
 echo "  - Ensure no service uses 'root' unless strictly required."
+
+ask_and_apply "R64 : Limiter privilèges services ?" "echo ' Modifier fichiers unit systemd manuellement'"
 
 
 # ---------------------------------------------------------------------------
@@ -2994,6 +3135,8 @@ echo
 echo "En complément, utiliser des environnements cloisonnés (conteneurs, VM, hyperviseurs)"
 echo "pour les services critiques exposés sur le réseau."
 
+ask_and_apply "R65 : Cloisonner services (PrivateTmp, ProtectSystem) ?" "echo '⚠️ Ajouter directives dans systemd unit files'"
+
 
 # ---------------------------------------------------------------------------
 # [R66] Check & Harden: Durcissement des composants de cloisonnement
@@ -3060,6 +3203,8 @@ echo "      -> désactiver tout module PAM non utilisé"
 echo "      -> surveiller les logs PAM (/var/log/auth.log ou journalctl -u systemd-logind)"
 echo
 echo "Ces mesures garantissent que les composants de cloisonnement ne deviennent pas un vecteur d'attaque."
+
+ask_and_apply "R66 : Durcir cloisonnement (AppArmor/SELinux/PAM) ?" "aa-status"
 
 
 # ---------------------------------------------------------------------------
@@ -3130,6 +3275,7 @@ echo "Les configurations PAM se trouvent sous /etc/pam.d/."
 echo "Un test est recommandé après chaque modification avec :"
 echo "  -> pamtester sshd <user> authenticate"
 
+ask_and_apply "R67 : Sécuriser PAM distant (Kerberos/LDAP TLS) ?" "echo ' Vérifier /etc/pam.d/'"
 
 # ---------------------------------------------------------------------------
 # [R68] Protéger les mots de passe stockés avec un algorithme fort (yescrypt ou sha512crypt)
@@ -3169,6 +3315,8 @@ echo "Recommandations :"
 echo "  - Utiliser yescrypt si disponible (meilleure protection contre bruteforce CPU/GPU)"
 echo "  - Sinon SHA-512crypt avec rounds élevés (>=65536)"
 echo "  - Tester avec : mkpasswd -m yescrypt ou mkpasswd -m sha-512"
+
+ask_and_apply "R68 : Protéger stockage mot de passe (yescrypt) ?" "echo 'password required pam_unix.so obscure yescrypt rounds=11' >> /etc/pam.d/common-password"
 
 
 # ---------------------------------------------------------------------------
@@ -3216,6 +3364,8 @@ else
     echo -e "${GREEN}[OK]${RESET} NSS n’utilise pas de base distante. Rien à sécuriser pour R69."
 fi
 
+ask_and_apply "R69 : Sécuriser NSS distant (TLS) ?" "echo 'Vérifier /etc/ldap.conf'"
+
 
 # ---------------------------------------------------------------------------
 # [R70] Séparer les comptes système et d'administrateur de l'annuaire
@@ -3254,6 +3404,8 @@ if grep -Eq "ldap" /etc/nsswitch.conf 2>/dev/null; then
 else
     echo -e "${GREEN}[OK]${RESET} NSS n’utilise pas LDAP. Rien à vérifier pour R70."
 fi
+
+ask_and_apply "R70 : Séparer comptes système/admin annuaire ?" "echo 'Vérifier configuration LDAP/NSS'"
 
 
 # ---------------------------------------------------------------------------
@@ -3322,6 +3474,8 @@ if [ -d "$LOGDIR" ]; then
     fi
 fi
 
+ask_and_apply "R71 : Installer rsyslog ?" "apt install -y rsyslog"
+
 
 # ---------------------------------------------------------------------------
 # [R72] Mise en place de journaux d’activité de service dédiés
@@ -3389,6 +3543,8 @@ else
     echo -e "${YELLOW}[WARN]${RESET} auditd n’est pas installé"
     echo "  -> Installer avec : apt install auditd audispd-plugins"
 fi
+
+ask_and_apply "R72 : Configurer journaux dédiés ?" "echo '*.* /var/log/all.log' >> /etc/rsyslog.conf && systemctl restart rsyslog"
 
 
 # ---------------------------------------------------------------------------
@@ -3463,6 +3619,8 @@ else
     echo -e "${YELLOW}[WARN]${RESET} auditd n’est pas actif. Activez avec : systemctl enable --now auditd"
 fi
 
+ask_and_apply "R73 : Installer auditd ?" "apt install -y auditd audispd-plugins && systemctl enable --now auditd"
+
 
 # ---------------------------------------------------------------------------
 # [R74] Durcissement du service de messagerie locale
@@ -3511,6 +3669,8 @@ else
     echo "     - Alias root redirigé vers un compte valide"
 fi
 
+ask_and_apply "R74 : Restreindre mail local (Postfix/Exim → 127.0.0.1) ?" "echo 'inet_interfaces = loopback-only' >> /etc/postfix/main.cf && systemctl restart postfix"
+
 
 # ---------------------------------------------------------------------------
 # [R75] Configuration des alias de messagerie pour les comptes de service
@@ -3545,6 +3705,8 @@ done
 # Mise à jour de la base des alias
 newaliases >/dev/null 2>&1
 echo -e "${GREEN}[OK]${RESET} Base des alias mise à jour"
+
+ask_and_apply "R75 : Configurer alias root/daemon vers admin ?" "echo 'root: admin' >> /etc/aliases && newaliases"
 
 
 # ---------------------------------------------------------------------------
@@ -3600,6 +3762,8 @@ fi
 
 echo -e "${GREEN}[OK]${RESET} Scellement et contrôle d'intégrité configurés."
 
+ask_and_apply "R76 : Init base AIDE ?" "aideinit"
+
 
 # ---------------------------------------------------------------------------
 # [R77] Protection de la base de données des scellés
@@ -3644,6 +3808,8 @@ fi
 
 echo -e "${GREEN}[OK]${RESET} Protection cryptographique de la base AIDE en place."
 
+ask_and_apply "R77 : Protéger base AIDE ?" "gpg --sign /var/lib/aide/aide.db"
+
 
 # ---------------------------------------------------------------------------
 # [R78] Cloisonnement des services réseau
@@ -3680,6 +3846,8 @@ if [ "$ROOT_SERVICES" -gt 0 ]; then
 else
     echo -e "${GREEN}[OK]${RESET} Aucun service réseau ne tourne directement en root."
 fi
+
+ask_and_apply "R78 : Cloisonner services réseau (Docker/VM/containeurs) ?" "echo ' Vérifier selon infra'"
 
 
 # ---------------------------------------------------------------------------
@@ -3724,6 +3892,8 @@ echo "  - Activer la journalisation dédiée et surveiller les anomalies."
 echo "  - Utiliser un WAF ou équivalent pour les services web sensibles."
 echo "  - Mettre en place un IDS/IPS (fail2ban, Suricata, Wazuh…) selon le contexte."
 
+ask_and_apply "R79 : Surveiller services exposés (IDS/IPS, journaux) ?" "echo 'Ajouter fail2ban/suricata'"
+
 
 # ---------------------------------------------------------------------------
 # [R80] Réduire la surface d'attaque des services réseau
@@ -3764,4 +3934,7 @@ echo "  - Éviter 0.0.0.0 (toutes interfaces) sauf nécessité absolue."
 echo "  - Appliquer un filtrage firewall (iptables/nftables/pfSense)."
 echo "  - Utiliser tcpwrappers ou systemd socket binding si disponibles."
 
+ask_and_apply "R80 : Restreindre écoute services réseau ?" "sed -i 's/#ListenAddress 0.0.0.0/ListenAddress 127.0.0.1/' /etc/ssh/sshd_config && systemctl restart ssh"
 
+echo ""
+echo "=== Fin du script ANSSI interactif ==="
